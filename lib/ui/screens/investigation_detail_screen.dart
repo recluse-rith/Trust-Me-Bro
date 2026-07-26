@@ -1,0 +1,950 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:intl/intl.dart';
+import 'package:provider/provider.dart';
+
+import '../../models/enums.dart';
+import '../../models/finding.dart';
+import '../../models/investigation.dart';
+import '../../models/source_progress.dart';
+import '../../data/repositories/investigation_provider.dart';
+import '../../data/repositories/id_utils.dart';
+import '../widgets/empty_state.dart';
+import '../widgets/finding_card.dart';
+import '../widgets/profile_summary.dart';
+import '../widgets/status_chip.dart';
+
+class InvestigationDetailScreen extends StatefulWidget {
+  const InvestigationDetailScreen({
+    required this.investigationId,
+    super.key,
+  });
+
+  final String investigationId;
+
+  @override
+  State<InvestigationDetailScreen> createState() =>
+      _InvestigationDetailScreenState();
+}
+
+class _InvestigationDetailScreenState
+    extends State<InvestigationDetailScreen> {
+  String? _sourceFilter;
+
+  int _sourcePriority(String sourceName) {
+    if (sourceName == 'Wikipedia' || sourceName == 'Wikidata') return 0;
+    if (sourceName == 'Social Profiles') return 2;
+    return 1;
+  }
+
+  void _sortFindings(List<Finding> findings) {
+    findings.sort((Finding a, Finding b) {
+      if (a.reviewStatus == FindingReviewStatus.accepted &&
+          b.reviewStatus != FindingReviewStatus.accepted) {
+        return -1;
+      }
+      if (a.reviewStatus != FindingReviewStatus.accepted &&
+          b.reviewStatus == FindingReviewStatus.accepted) {
+        return 1;
+      }
+      final int pa = _sourcePriority(a.sourceName);
+      final int pb = _sourcePriority(b.sourceName);
+      if (pa != pb) return pa.compareTo(pb);
+      return a.collectedAt.compareTo(b.collectedAt);
+    });
+  }
+
+  Future<void> _editField(String label, String currentValue,
+      Future<void> Function(String) onSave, {bool requireNonEmpty = false}) async {
+    final TextEditingController controller =
+        TextEditingController(text: currentValue);
+    final String? result = await showDialog<String>(
+      context: context,
+      builder: (BuildContext context) => AlertDialog(
+        title: Text('Edit $label'),
+        content: TextField(
+          controller: controller,
+          minLines: 1,
+          maxLines: 4,
+          decoration: InputDecoration(labelText: label),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () {
+              final String value = controller.text.trim();
+              if (requireNonEmpty && value.isEmpty) return;
+              Navigator.pop(context, value);
+            },
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (result != null && mounted) {
+      await onSave(result);
+    }
+  }
+
+  Future<void> _review(
+    Finding finding,
+    FindingReviewStatus status,
+  ) async {
+    if (status == FindingReviewStatus.rejected) {
+      await context.read<InvestigationProvider>().reviewFinding(
+            finding,
+            reviewStatus: status,
+            confidence: finding.confidence,
+            note: finding.note,
+          );
+      return;
+    }
+
+    ConfidenceLevel confidence = ConfidenceLevel.confirmed;
+    final TextEditingController note =
+        TextEditingController(text: finding.note);
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) => StatefulBuilder(
+        builder: (BuildContext context, StateSetter setDialogState) =>
+            AlertDialog(
+          title: const Text('Accept finding'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Text(finding.label,
+                    style: Theme.of(context).textTheme.titleMedium),
+                const SizedBox(height: 6),
+                Text(finding.value),
+                const SizedBox(height: 18),
+                DropdownButtonFormField<ConfidenceLevel>(
+                  initialValue: confidence,
+                  decoration: const InputDecoration(labelText: 'Confidence'),
+                  items: ConfidenceLevel.values
+                      .map((ConfidenceLevel item) => DropdownMenuItem(
+                            value: item,
+                            child: Text(item.label),
+                          ))
+                      .toList(),
+                  onChanged: (ConfidenceLevel? value) {
+                    if (value != null) {
+                      setDialogState(() => confidence = value);
+                    }
+                  },
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: note,
+                  minLines: 2,
+                  maxLines: 4,
+                  decoration: const InputDecoration(
+                    labelText: 'Review note',
+                    alignLabelWithHint: true,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                const Text(
+                  'Accepting a finding does not automatically prove the identity.',
+                ),
+              ],
+            ),
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('Accept'),
+            ),
+          ],
+        ),
+      ),
+    );
+    final String noteText = note.text.trim();
+    note.dispose();
+    if (confirmed != true || !mounted) return;
+    await context.read<InvestigationProvider>().reviewFinding(
+          finding,
+          reviewStatus: status,
+          confidence: confidence,
+          note: noteText,
+        );
+  }
+
+  Future<void> _addManualFinding(Investigation investigation) async {
+    final formKey = GlobalKey<FormState>();
+    final TextEditingController categoryCtrl =
+        TextEditingController(text: 'Manual');
+    final TextEditingController labelCtrl = TextEditingController();
+    final TextEditingController valueCtrl = TextEditingController();
+    final TextEditingController sourceUrlCtrl = TextEditingController();
+    final TextEditingController noteCtrl = TextEditingController();
+    ConfidenceLevel confidence = ConfidenceLevel.unconfirmed;
+    final bool? save = await showModalBottomSheet<bool>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (BuildContext sheetContext) => StatefulBuilder(
+        builder: (BuildContext context, StateSetter setSheetState) =>
+            SingleChildScrollView(
+          padding: EdgeInsets.fromLTRB(
+            20,
+            8,
+            20,
+            MediaQuery.viewInsetsOf(sheetContext).bottom + 24,
+          ),
+          child: Form(
+            key: formKey,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Text('Add manual finding',
+                    style: Theme.of(context).textTheme.titleLarge),
+                const SizedBox(height: 14),
+                TextFormField(
+                  controller: categoryCtrl,
+                  decoration: const InputDecoration(labelText: 'Category'),
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: labelCtrl,
+                  validator: (String? value) => value == null ||
+                          value.trim().isEmpty
+                      ? 'Label is required'
+                      : null,
+                  decoration: const InputDecoration(labelText: 'Label'),
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: valueCtrl,
+                  minLines: 2,
+                  maxLines: 5,
+                  validator: (String? value) => value == null ||
+                          value.trim().isEmpty
+                      ? 'Value is required'
+                      : null,
+                  decoration: const InputDecoration(labelText: 'Value'),
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: sourceUrlCtrl,
+                  keyboardType: TextInputType.url,
+                  decoration: const InputDecoration(labelText: 'Source URL'),
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<ConfidenceLevel>(
+                  initialValue: confidence,
+                  decoration: const InputDecoration(labelText: 'Confidence'),
+                  items: ConfidenceLevel.values
+                      .map((ConfidenceLevel item) => DropdownMenuItem(
+                            value: item,
+                            child: Text(item.label),
+                          ))
+                      .toList(),
+                  onChanged: (ConfidenceLevel? selected) {
+                    if (selected != null) {
+                      setSheetState(() => confidence = selected);
+                    }
+                  },
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: noteCtrl,
+                  minLines: 2,
+                  maxLines: 4,
+                  decoration: const InputDecoration(labelText: 'Note'),
+                ),
+                const SizedBox(height: 16),
+                FilledButton(
+                  onPressed: () {
+                    if (formKey.currentState?.validate() ?? false) {
+                      Navigator.pop(sheetContext, true);
+                    }
+                  },
+                  child: const Text('Add finding'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    final Finding? finding = save == true ? Finding(
+            id: IdUtils.create('manual'),
+            investigationId: investigation.id,
+            category: categoryCtrl.text.trim().isEmpty
+                ? 'Manual'
+                : categoryCtrl.text.trim(),
+            label: labelCtrl.text.trim(),
+            value: valueCtrl.text.trim(),
+            sourceName: 'Manual entry',
+            sourceUrl: sourceUrlCtrl.text.trim(),
+            confidence: confidence,
+            reviewStatus: FindingReviewStatus.pending,
+            note: noteCtrl.text.trim(),
+            collectedAt: DateTime.now(),
+          )
+        : null;
+    for (final TextEditingController controller in <TextEditingController>[
+      categoryCtrl,
+      labelCtrl,
+      valueCtrl,
+      sourceUrlCtrl,
+      noteCtrl,
+    ]) {
+      controller.dispose();
+    }
+    if (finding != null && mounted) {
+      await context.read<InvestigationProvider>().addFinding(finding);
+    }
+  }
+
+  Future<void> _editProfileField(
+    InvestigationProvider provider,
+    Investigation investigation,
+    String label,
+    String currentValue,
+  ) async {
+    final TextEditingController controller =
+        TextEditingController(text: currentValue);
+    final String? result = await showDialog<String>(
+      context: context,
+      builder: (BuildContext context) => AlertDialog(
+        title: Text('Edit $label'),
+        content: TextField(
+          controller: controller,
+          minLines: 1,
+          maxLines: 4,
+          decoration: InputDecoration(labelText: label),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, controller.text.trim()),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (result != null && mounted) {
+      final Map<String, String> overrides =
+          Map<String, String>.from(investigation.customProfile ?? <String, String>{});
+      if (result.isEmpty) {
+        overrides.remove(label);
+      } else {
+        overrides[label] = result;
+      }
+      await provider.updateInvestigation(
+        investigation.copyWith(customProfile: overrides),
+      );
+    }
+  }
+
+  Future<void> _addProfileField(
+    InvestigationProvider provider,
+    Investigation investigation,
+  ) async {
+    final TextEditingController nameCtrl = TextEditingController();
+    final TextEditingController valueCtrl = TextEditingController();
+    final String? result = await showDialog<String>(
+      context: context,
+      builder: (BuildContext context) => AlertDialog(
+        title: const Text('Add custom field'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            TextField(
+              controller: nameCtrl,
+              decoration: const InputDecoration(labelText: 'Field name'),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: valueCtrl,
+              minLines: 1,
+              maxLines: 4,
+              decoration: const InputDecoration(labelText: 'Value'),
+            ),
+          ],
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, 'save'),
+            child: const Text('Add'),
+          ),
+        ],
+      ),
+    );
+    final String name = nameCtrl.text.trim();
+    final String value = valueCtrl.text.trim();
+    nameCtrl.dispose();
+    valueCtrl.dispose();
+    if (result != null && name.isNotEmpty && value.isNotEmpty && mounted) {
+      final Map<String, String> overrides =
+          Map<String, String>.from(investigation.customProfile ?? <String, String>{});
+      overrides[name] = value;
+      await provider.updateInvestigation(
+        investigation.copyWith(customProfile: overrides),
+      );
+    }
+  }
+
+  Future<void> _pickPhoto(
+    InvestigationProvider provider,
+    Investigation investigation,
+  ) async {
+    try {
+      final XFile? picked = await ImagePicker().pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 300,
+        maxHeight: 300,
+        imageQuality: 70,
+      );
+      if (picked == null || !mounted) return;
+      final Uint8List bytes = await picked.readAsBytes();
+      final String b64 = base64Encode(bytes);
+      final Map<String, String> overrides =
+          Map<String, String>.from(investigation.customProfile ?? <String, String>{});
+      overrides['_photo'] = b64;
+      await provider.updateInvestigation(
+        investigation.copyWith(customProfile: overrides),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to pick image: $error')),
+      );
+    }
+  }
+
+  Future<void> _delete(Investigation investigation) async {
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext context) => AlertDialog(
+        title: const Text('Delete this investigation?'),
+        content: const Text(
+            'This action removes the case and its local findings.'),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await context
+          .read<InvestigationProvider>()
+          .deleteInvestigation(investigation.id);
+      if (mounted) Navigator.pop(context);
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('$error')),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final InvestigationProvider provider = context.watch<InvestigationProvider>();
+    final Investigation? investigation = provider.byId(widget.investigationId);
+    if (investigation == null) {
+      return Scaffold(
+        appBar: AppBar(),
+        body: const EmptyState(
+          icon: Icons.search_off,
+          title: 'Investigation not found',
+          message: 'It may have been deleted.',
+        ),
+      );
+    }
+    final List<Finding> findings = provider.findingsFor(investigation.id);
+
+    return DefaultTabController(
+      length: 2,
+      child: Scaffold(
+        appBar: AppBar(
+          title: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              GestureDetector(
+                onTap: () => _editField(
+                  'Title',
+                  investigation.title,
+                  (String value) => provider.updateInvestigation(
+                    investigation.copyWith(title: value),
+                  ),
+                  requireNonEmpty: true,
+                ),
+                child: Text(investigation.title,
+                    overflow: TextOverflow.ellipsis),
+              ),
+              Text(
+                investigation.targetName,
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ],
+          ),
+          actions: <Widget>[
+            IconButton(
+              tooltip: 'Run selected searches',
+              onPressed: () => unawaited(provider.runSearch(investigation.id)),
+              icon: const Icon(Icons.refresh),
+            ),
+            PopupMenuButton<String>(
+              onSelected: (String value) {
+                  if (value == 'completed') {
+                  provider.updateStatus(
+                    investigation.id,
+                    InvestigationStatus.completed,
+                  );
+                } else if (value == 'delete') {
+                  _delete(investigation);
+                }
+              },
+              itemBuilder: (_) => const <PopupMenuEntry<String>>[
+                PopupMenuItem(
+                    value: 'completed', child: Text('Mark completed')),
+                PopupMenuDivider(),
+                PopupMenuItem(value: 'delete', child: Text('Delete')),
+              ],
+            ),
+          ],
+          bottom: const TabBar(
+            isScrollable: true,
+            tabs: <Widget>[
+              Tab(icon: Icon(Icons.dashboard_outlined), text: 'Overview'),
+              Tab(icon: Icon(Icons.fact_check_outlined), text: 'Findings'),
+            ],
+          ),
+        ),
+        body: TabBarView(
+          children: <Widget>[
+            _overview(context, provider, investigation, findings),
+            _findingsTab(investigation, findings),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _detailRow(
+      BuildContext context, String label, String value, VoidCallback onEdit) {
+    return ListTile(
+      title: Text(label),
+      subtitle: SelectableText(value.isEmpty ? '—' : value),
+      trailing: IconButton(
+        icon: const Icon(Icons.edit_outlined, size: 18),
+        onPressed: onEdit,
+      ),
+      onTap: onEdit,
+    );
+  }
+
+  Widget _overview(
+    BuildContext context,
+    InvestigationProvider provider,
+    Investigation investigation,
+    List<Finding> findings,
+  ) {
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(20, 18, 20, 100),
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            StatusChip(status: investigation.status),
+            const SizedBox(width: 8),
+            Chip(
+              avatar: const Icon(Icons.fact_check_outlined, size: 16),
+              label: Text('${findings.length} findings'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 14),
+        if (investigation.description.isNotEmpty)
+          Card(
+            child: ListTile(
+              title: const Text('Description'),
+              subtitle: SelectableText(investigation.description),
+              trailing: IconButton(
+                icon: const Icon(Icons.edit_outlined, size: 18),
+                onPressed: () => _editField(
+                  'Description',
+                  investigation.description,
+                  (String value) => provider.updateInvestigation(
+                    investigation.copyWith(description: value),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        if (provider.progressFor(investigation.id).isNotEmpty) ...[
+          const SizedBox(height: 12),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(18),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text('Search in progress…',
+                      style: Theme.of(context).textTheme.titleSmall),
+                  const SizedBox(height: 8),
+                  ...provider.progressFor(investigation.id).map(
+                    (SourceProgress s) => Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: Row(
+                        children: <Widget>[
+                          SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: s.state == SourceState.searching
+                                ? const CircularProgressIndicator(strokeWidth: 2)
+                                : Icon(
+                                    s.state == SourceState.completed
+                                        ? Icons.check_circle
+                                        : s.state == SourceState.failed ||
+                                                s.state == SourceState.empty
+                                            ? Icons.error_outline
+                                            : Icons.schedule,
+                                    size: 16,
+                                    color: s.state == SourceState.completed
+                                        ? Colors.green
+                                        : s.state == SourceState.failed
+                                            ? Colors.red
+                                            : null,
+                                  ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(s.displayName,
+                                style: Theme.of(context).textTheme.bodySmall),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+        if (findings.isNotEmpty) const SizedBox(height: 12),
+        if (findings.isNotEmpty)
+          ProfileSummary(
+            key: ValueKey(investigation.id),
+            investigation: investigation,
+            findings: findings,
+            onEditField: (String label, String currentValue) =>
+                _editProfileField(provider, investigation, label, currentValue),
+            onAddField: () => _addProfileField(provider, investigation),
+            onPickPhoto: () => _pickPhoto(provider, investigation),
+          ),
+        if (findings.isNotEmpty) const SizedBox(height: 12),
+        Card(
+          child: Column(
+            children: <Widget>[
+              _detailRow(context, 'Target', investigation.targetName, () =>
+                  _editField('Target', investigation.targetName,
+                      (String value) => provider.updateInvestigation(
+                          investigation.copyWith(targetName: value)),
+                      requireNonEmpty: true)),
+              _detailRow(
+                  context, 'Username', investigation.username, () =>
+                      _editField('Username', investigation.username,
+                          (String value) => provider.updateInvestigation(
+                              investigation.copyWith(username: value)))),
+              _detailRow(context, 'Email', investigation.email, () =>
+                  _editField('Email', investigation.email,
+                      (String value) => provider.updateInvestigation(
+                          investigation.copyWith(email: value)))),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: DropdownButtonFormField<InvestigationStatus>(
+                initialValue: investigation.status,
+                decoration: const InputDecoration(labelText: 'Status'),
+                items: InvestigationStatus.values
+                    .map((InvestigationStatus status) => DropdownMenuItem(
+                          value: status,
+                          child: Text(status.label),
+                        ))
+                    .toList(),
+                onChanged: (InvestigationStatus? status) {
+                  if (status != null) {
+                    provider.updateStatus(investigation.id, status);
+                  }
+                },
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: FilledButton.icon(
+                onPressed: () =>
+                    unawaited(provider.runSearch(investigation.id)),
+                icon: const Icon(Icons.search),
+                label: const Text('Run search'),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 14),
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.schedule),
+            title: const Text('Case dates'),
+            subtitle: Text(
+              'Created ${DateFormat.yMMMd().add_jm().format(investigation.createdAt)}\n'
+              'Updated ${DateFormat.yMMMd().add_jm().format(investigation.updatedAt)}',
+            ),
+          ),
+        ),
+        const SizedBox(height: 24),
+        const Divider(),
+        const SizedBox(height: 12),
+        Text(
+          'Manual work',
+          style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                fontWeight: FontWeight.w800,
+              ),
+        ),
+        const SizedBox(height: 8),
+        const SizedBox(height: 18),
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.add_task),
+            title: const Text('Add manual finding'),
+            subtitle: const Text(
+                'Record a value, source link, confidence, and note.'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => _addManualFinding(investigation),
+          ),
+        ),
+        const SizedBox(height: 10),
+      ],
+    );
+  }
+
+  IconData _sourceIcon(String name) {
+    final String lower = name.toLowerCase();
+    if (lower.contains('wikipedia')) return Icons.menu_book;
+    if (lower.contains('wikidata')) return Icons.account_tree;
+    if (lower.contains('duckduckgo')) return Icons.search;
+    if (lower.contains('github')) return Icons.code;
+    if (lower.contains('openalex')) return Icons.school;
+    if (lower.contains('emailrep')) return Icons.email;
+    if (lower.contains('xposed')) return Icons.shield;
+    if (lower.contains('orcid')) return Icons.fingerprint;
+    if (lower.contains('crossref')) return Icons.book;
+    if (lower.contains('social')) return Icons.people;
+    if (lower.contains('manual')) return Icons.person;
+    return Icons.language;
+  }
+
+  Widget _findingsTab(
+    Investigation investigation,
+    List<Finding> findings,
+  ) {
+    final Set<String> sources = findings
+        .map((Finding f) => f.sourceName)
+        .where((String n) =>
+            n != 'Manual entry' && !n.toLowerCase().contains('youtube'))
+        .toSet();
+    final List<String> sourceList = <String>[
+      ...sources.toList()..sort(),
+      'Manual',
+    ];
+    final Set<String> validFilters = <String>{...sources, 'Manual'};
+    if (_sourceFilter != null && !validFilters.contains(_sourceFilter)) {
+      _sourceFilter = null;
+    }
+
+    final List<Finding> filtered = _sourceFilter == null
+        ? <Finding>[]
+        : findings
+            .where((Finding f) =>
+                (_sourceFilter == 'Manual'
+                    ? f.sourceName == 'Manual entry'
+                    : f.sourceName == _sourceFilter) &&
+                f.reviewStatus != FindingReviewStatus.rejected)
+            .toList();
+    _sortFindings(filtered);
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        SizedBox(
+          width: 88,
+          child: ListView(
+            padding: const EdgeInsets.only(top: 12),
+            children: <Widget>[
+              for (final String name in sourceList.where(
+                  (String n) => n != 'Manual'))
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  child: _SourceTab(
+                    icon: _sourceIcon(name),
+                    label: name,
+                    selected: _sourceFilter == name,
+                    onTap: () {
+                      setState(() {
+                        _sourceFilter = _sourceFilter == name ? null : name;
+                      });
+                    },
+                  ),
+                ),
+              if (findings.any((Finding f) => f.sourceName == 'Manual entry'))
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 4),
+                  child: Divider(height: 1),
+                ),
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: _SourceTab(
+                  icon: _sourceIcon('Manual'),
+                  label: 'Manual',
+                  selected: _sourceFilter == 'Manual',
+                  onTap: () {
+                    setState(() {
+                      _sourceFilter =
+                          _sourceFilter == 'Manual' ? null : 'Manual';
+                    });
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+        const VerticalDivider(width: 1, thickness: 1),
+        Expanded(
+          child: _sourceFilter == null
+              ? Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Icon(Icons.touch_app_outlined,
+                          size: 48,
+                          color: Theme.of(context)
+                              .colorScheme
+                              .onSurface
+                              .withValues(alpha: 0.25)),
+                      const SizedBox(height: 12),
+                      Text('Select a source',
+                          style: Theme.of(context)
+                              .textTheme
+                              .bodyMedium
+                              ?.copyWith(
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSurface
+                                      .withValues(alpha: 0.4))),
+                    ],
+                  ),
+                )
+              : filtered.isEmpty
+                  ? const EmptyState(
+                      icon: Icons.fact_check_outlined,
+                      title: 'No findings',
+                      message: 'Nothing from this source.',
+                    )
+                  : ListView.separated(
+                      padding: const EdgeInsets.fromLTRB(12, 12, 12, 100),
+                      itemCount: filtered.length,
+                      separatorBuilder: (_, __) => const SizedBox(height: 12),
+                      itemBuilder: (BuildContext context, int index) {
+                        final Finding finding = filtered[index];
+                        return FindingCard(
+                          finding: finding,
+                          onAccept: () =>
+                              _review(finding, FindingReviewStatus.accepted),
+                          onReject: () =>
+                              _review(finding, FindingReviewStatus.rejected),
+                          onEdit: null,
+                        );
+                      },
+                    ),
+        ),
+      ],
+    );
+  }
+}
+
+class _SourceTab extends StatelessWidget {
+  const _SourceTab({
+    required this.icon,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme cs = Theme.of(context).colorScheme;
+    return Material(
+      color: selected ? cs.primaryContainer : Colors.transparent,
+      borderRadius: BorderRadius.circular(8),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
+          child: Column(
+            children: <Widget>[
+              Icon(icon,
+                  size: 22,
+                  color: selected
+                      ? cs.onPrimaryContainer
+                      : cs.onSurface),
+              const SizedBox(height: 4),
+              Text(
+                label,
+                textAlign: TextAlign.center,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11,
+                  color: selected
+                      ? cs.onPrimaryContainer
+                      : cs.onSurface,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
