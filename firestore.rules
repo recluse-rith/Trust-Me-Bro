@@ -1,0 +1,36 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function ownsInvestigation(investigationId) {
+      return signedIn() &&
+        get(/databases/$(database)/documents/investigations/$(investigationId)).data.ownerId == request.auth.uid;
+    }
+
+    match /users/{userId} {
+      allow create, read, update, delete: if signedIn() && request.auth.uid == userId;
+    }
+
+    match /investigations/{investigationId} {
+      allow create: if signedIn() &&
+        request.resource.data.ownerId == request.auth.uid;
+      allow read, delete: if signedIn() &&
+        resource.data.ownerId == request.auth.uid;
+      allow update: if signedIn() &&
+        resource.data.ownerId == request.auth.uid &&
+        request.resource.data.ownerId == request.auth.uid;
+
+      match /findings/{findingId} {
+        allow read, write: if ownsInvestigation(investigationId);
+      }
+
+      match /history/{historyId} {
+        allow read, create, delete: if ownsInvestigation(investigationId);
+        allow update: if false;
+      }
+    }
+  }
+}
