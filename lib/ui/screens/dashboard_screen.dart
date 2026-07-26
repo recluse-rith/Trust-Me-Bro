@@ -231,6 +231,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
           const SizedBox(width: 8),
         ],
       ),
+      floatingActionButton: provider.investigations.isNotEmpty
+          ? FloatingActionButton(
+              onPressed: () => Navigator.pushNamed(context, '/investigation/create'),
+              child: const Icon(Icons.add),
+            )
+          : null,
 
       body: provider.loading
           ? const Center(child: CircularProgressIndicator())

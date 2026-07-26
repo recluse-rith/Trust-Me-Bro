@@ -1,0 +1,11 @@
+{
+  "name": "TrustMeBro",
+  "short_name": "TrustMeBro",
+  "start_url": ".",
+  "display": "standalone",
+  "background_color": "#0D1321",
+  "theme_color": "#5B7CFA",
+  "description": "Ethical OSINT investigation management school project",
+  "orientation": "portrait-primary",
+  "prefer_related_applications": false
+}

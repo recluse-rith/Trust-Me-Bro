@@ -1,0 +1,30 @@
+{
+  "project_info": {
+    "project_number": "961745644453",
+    "firebase_url": "https://trust-me-bro-ff9d1-default-rtdb.asia-southeast1.firebasedatabase.app",
+    "project_id": "trust-me-bro-ff9d1",
+    "storage_bucket": "trust-me-bro-ff9d1.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:961745644453:android:7fe9a8d9bc5d78e4dbd64c",
+        "android_client_info": {
+          "package_name": "com.trustmebro.bongbong.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCpgqeVFzmKYTfkmWdUdiDc1mFcvABhMuI"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
