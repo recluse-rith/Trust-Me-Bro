@@ -21,8 +21,7 @@ class FindingCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final bool isDark = Theme.of(context).brightness == Brightness.dark;
-    final Color chipTextColor = isDark ? Colors.white : Colors.black;
+    const Color chipTextColor = Colors.black;
     final Color? cardColor;
     switch (finding.reviewStatus) {
       case FindingReviewStatus.accepted:

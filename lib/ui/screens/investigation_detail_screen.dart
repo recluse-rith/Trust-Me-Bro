@@ -1,11 +1,18 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
 
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
+import 'package:pdf/pdf.dart';
+import 'package:pdf/widgets.dart' as pw;
+import 'package:permission_handler/permission_handler.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../../models/enums.dart';
 import '../../models/finding.dart';
@@ -59,7 +66,7 @@ class _InvestigationDetailScreenState
   }
 
   Future<void> _editField(String label, String currentValue,
-      Future<void> Function(String) onSave) async {
+      Future<void> Function(String) onSave, {bool requireNonEmpty = false}) async {
     final TextEditingController controller =
         TextEditingController(text: currentValue);
     final String? result = await showDialog<String>(
@@ -78,7 +85,11 @@ class _InvestigationDetailScreenState
             child: const Text('Cancel'),
           ),
           FilledButton(
-            onPressed: () => Navigator.pop(context, controller.text.trim()),
+            onPressed: () {
+              final String value = controller.text.trim();
+              if (requireNonEmpty && value.isEmpty) return;
+              Navigator.pop(context, value);
+            },
             child: const Text('Save'),
           ),
         ],
@@ -408,21 +419,28 @@ class _InvestigationDetailScreenState
     InvestigationProvider provider,
     Investigation investigation,
   ) async {
-    final XFile? picked = await ImagePicker().pickImage(
-      source: ImageSource.gallery,
-      maxWidth: 300,
-      maxHeight: 300,
-      imageQuality: 70,
-    );
-    if (picked == null || !mounted) return;
-    final Uint8List bytes = await picked.readAsBytes();
-    final String b64 = base64Encode(bytes);
-    final Map<String, String> overrides =
-        Map<String, String>.from(investigation.customProfile ?? <String, String>{});
-    overrides['_photo'] = b64;
-    await provider.updateInvestigation(
-      investigation.copyWith(customProfile: overrides),
-    );
+    try {
+      final XFile? picked = await ImagePicker().pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 300,
+        maxHeight: 300,
+        imageQuality: 70,
+      );
+      if (picked == null || !mounted) return;
+      final Uint8List bytes = await picked.readAsBytes();
+      final String b64 = base64Encode(bytes);
+      final Map<String, String> overrides =
+          Map<String, String>.from(investigation.customProfile ?? <String, String>{});
+      overrides['_photo'] = b64;
+      await provider.updateInvestigation(
+        investigation.copyWith(customProfile: overrides),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to pick image: $error')),
+      );
+    }
   }
 
   Future<void> _delete(Investigation investigation) async {
@@ -458,6 +476,336 @@ class _InvestigationDetailScreenState
     }
   }
 
+  Future<void> _exportReport(
+    Investigation investigation,
+    List<Finding> findings,
+  ) async {
+    final pw.Font font = pw.Font.helvetica();
+    final pw.Font boldFont = pw.Font.helveticaBold();
+    final pw.TextStyle headerStyle = pw.TextStyle(font: boldFont, fontSize: 22);
+    final pw.TextStyle labelStyle = pw.TextStyle(font: boldFont, fontSize: 11);
+    final pw.TextStyle valueStyle = pw.TextStyle(font: font, fontSize: 11);
+    final pw.TextStyle smallStyle = pw.TextStyle(font: font, fontSize: 9, color: PdfColors.grey600);
+
+    final pw.Document pdf = pw.Document();
+
+    pdf.addPage(
+      pw.MultiPage(
+        margin: const pw.EdgeInsets.all(40),
+        build: (pw.Context ctx) => <pw.Widget>[
+          pw.Text('OSINT Investigation Report', style: headerStyle),
+          pw.SizedBox(height: 4),
+          pw.Text(
+            'Generated ${DateFormat.yMMMd().add_jm().format(DateTime.now())}',
+            style: smallStyle,
+          ),
+          pw.SizedBox(height: 20),
+          pw.Container(
+            padding: const pw.EdgeInsets.all(12),
+            decoration: pw.BoxDecoration(
+              border: pw.Border.all(color: PdfColors.grey300),
+              borderRadius: pw.BorderRadius.circular(4),
+            ),
+            child: pw.Column(
+              crossAxisAlignment: pw.CrossAxisAlignment.start,
+              children: <pw.Widget>[
+                pw.Text('SUBJECT', style: labelStyle),
+                pw.SizedBox(height: 6),
+                pw.Text(investigation.targetName, style: valueStyle),
+                if (investigation.username.isNotEmpty) ...[
+                  pw.SizedBox(height: 4),
+                  pw.Text('Username: ${investigation.username}', style: smallStyle),
+                ],
+                if (investigation.email.isNotEmpty) ...[
+                  pw.SizedBox(height: 4),
+                  pw.Text('Email: ${investigation.email}', style: smallStyle),
+                ],
+                pw.SizedBox(height: 4),
+                pw.Text('Status: ${investigation.status.label}', style: smallStyle),
+              ],
+            ),
+          ),
+          pw.SizedBox(height: 20),
+          ..._buildSummarySection(findings, labelStyle, valueStyle, smallStyle),
+          pw.SizedBox(height: 20),
+          pw.Text('PROFILE SUMMARY', style: labelStyle),
+          pw.Divider(color: PdfColors.grey300),
+          pw.SizedBox(height: 8),
+          ..._buildSummaryPdf(fields: _collectSummaryFields(investigation, findings), labelStyle: labelStyle, valueStyle: valueStyle),
+          pw.SizedBox(height: 20),
+          pw.Text('SOCIAL MEDIA PROFILES', style: labelStyle),
+          pw.Divider(color: PdfColors.grey300),
+          pw.SizedBox(height: 8),
+          ..._buildSocialPdf(
+            social: _collectSocialMedia(findings),
+            valueStyle: valueStyle,
+            smallStyle: smallStyle,
+          ),
+          pw.SizedBox(height: 20),
+          ..._buildCustomFieldsPdf(investigation, labelStyle, valueStyle),
+        ],
+      ),
+    );
+
+    final String filename = 'investigation_${investigation.id}.pdf';
+    final List<int> bytes = await pdf.save();
+
+    if (kIsWeb) {
+      await Share.share(
+        'data:application/pdf;base64,${base64Encode(bytes)}',
+        subject: 'Investigation: ${investigation.title}',
+      );
+      return;
+    }
+
+    if (Platform.isAndroid) {
+      final PermissionStatus status = await Permission.storage.request();
+      if (status.isGranted || status.isLimited) {
+        try {
+          final Directory downloadsDir = Directory('/storage/emulated/0/Download');
+          if (await downloadsDir.exists()) {
+            final File file = File('${downloadsDir.path}/$filename');
+            await file.writeAsBytes(bytes);
+            if (mounted) _showPdfOpenDialog(context, file);
+            return;
+          }
+        } catch (_) {}
+      }
+    }
+
+    final Directory dir = await getApplicationDocumentsDirectory();
+    final File file = File('${dir.path}/$filename');
+    await file.writeAsBytes(bytes);
+    if (mounted) _showPdfOpenDialog(context, file);
+  }
+
+  void _showPdfOpenDialog(BuildContext context, File file) {
+    showDialog<void>(
+      context: context,
+      builder: (BuildContext ctx) => AlertDialog(
+        title: const Text('Report Saved'),
+        content: Text(file.path.split('/').last),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Close'),
+          ),
+          FilledButton.icon(
+            icon: const Icon(Icons.open_in_new),
+            label: const Text('Open'),
+            onPressed: () {
+              Navigator.pop(ctx);
+              Share.shareXFiles(<XFile>[XFile(file.path)]);
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  List<MapEntry<String, String>> _collectSummaryFields(
+    Investigation investigation,
+    List<Finding> findings,
+  ) {
+    final Map<String, String> fields = <String, String>{};
+    final Map<String, String> overrides =
+        investigation.customProfile ?? <String, String>{};
+
+    void addField(String key, String value) {
+      if (value.trim().isNotEmpty) fields[key] = overrides[key] ?? value.trim();
+    }
+
+    addField('Full Name', investigation.targetName);
+    addField('Username / Handle', investigation.username);
+    addField('Email Address', investigation.email);
+    addField('Occupation / Job Title', investigation.occupation);
+    addField('Company / Employer', investigation.company);
+    addField('Website / Blog', investigation.website);
+    addField('Domain(s)', investigation.domain);
+
+    final String location = <String>[
+      investigation.city,
+      investigation.country,
+    ].where((String v) => v.isNotEmpty).join(', ');
+    if (location.isNotEmpty) addField('Physical Address', location);
+
+    for (final Finding f in findings) {
+      if (f.category == 'Reference details') {
+        final String lower = f.label.toLowerCase();
+        if (lower.contains('born') || lower.contains('date of birth')) {
+          addField('Date of Birth', f.value);
+        } else if (lower.contains('country of citizenship') ||
+            lower.contains('nationality')) {
+          addField('Nationality', f.value);
+        } else if (lower.contains('spouse') || lower.contains('partner') ||
+            lower.contains('husband') || lower.contains('wife')) {
+          addField('Spouse', f.value);
+        } else if (lower.contains('child') || lower.contains('children')) {
+          addField('Children', f.value);
+        } else if (lower.contains('phone') || lower.contains('telephone') ||
+            lower.contains('mobile')) {
+          addField('Phone Number', f.value);
+        } else if (lower.contains('address') || lower.contains('residence') ||
+            lower.contains('home') || lower.contains('location') ||
+            lower.contains('grew up')) {
+          addField('Physical Address', f.value);
+        } else if (lower.contains('occupation') || lower.contains('profession') ||
+            lower.contains('job')) {
+          addField('Occupation / Job Title', f.value);
+        } else if (lower.contains('organization') || lower.contains('company') ||
+            lower.contains('employer') || lower.contains('work')) {
+          addField('Company / Employer', f.value);
+        } else if (lower.contains('education') || lower.contains('alma mater') ||
+            lower.contains('school') || lower.contains('university') ||
+            lower.contains('studied') || lower.contains('degree')) {
+          addField('Education', f.value);
+        }
+      }
+    }
+
+    return fields.entries.toList();
+  }
+
+  Map<String, String> _collectSocialMedia(List<Finding> findings) {
+    final Map<String, String> social = <String, String>{};
+    for (final Finding f in findings) {
+      if (f.category == 'Possible profile') {
+        social[f.label] = f.sourceUrl.isNotEmpty ? f.sourceUrl : f.value;
+      }
+    }
+    return social;
+  }
+
+  List<pw.Widget> _buildSummaryPdf({
+    required List<MapEntry<String, String>> fields,
+    required pw.TextStyle labelStyle,
+    required pw.TextStyle valueStyle,
+  }) {
+    if (fields.isEmpty) {
+      return <pw.Widget>[pw.Text('No data found', style: pw.TextStyle(font: pw.Font.helvetica(), fontSize: 11, color: PdfColors.grey500))];
+    }
+    return fields.map((MapEntry<String, String> e) => pw.Padding(
+          padding: const pw.EdgeInsets.only(bottom: 6),
+          child: pw.Row(
+            crossAxisAlignment: pw.CrossAxisAlignment.start,
+            children: <pw.Widget>[
+              pw.SizedBox(
+                width: 120,
+                child: pw.Text(e.key, style: labelStyle),
+              ),
+              pw.Expanded(child: pw.Text(e.value, style: valueStyle)),
+            ],
+          ),
+        )).toList();
+  }
+
+  List<pw.Widget> _buildSocialPdf({
+    required Map<String, String> social,
+    required pw.TextStyle valueStyle,
+    required pw.TextStyle smallStyle,
+  }) {
+    if (social.isEmpty) {
+      return <pw.Widget>[pw.Text('No profiles found', style: pw.TextStyle(font: pw.Font.helvetica(), fontSize: 11, color: PdfColors.grey500))];
+    }
+    return social.entries.map((MapEntry<String, String> e) => pw.Padding(
+          padding: const pw.EdgeInsets.only(bottom: 6),
+          child: pw.Row(
+            children: <pw.Widget>[
+              pw.SizedBox(
+                width: 100,
+                child: pw.Text(e.key, style: valueStyle),
+              ),
+              pw.Expanded(child: pw.Text(e.value, style: smallStyle)),
+            ],
+          ),
+        )).toList();
+  }
+
+  List<pw.Widget> _buildSummarySection(
+    List<Finding> findings,
+    pw.TextStyle labelStyle,
+    pw.TextStyle valueStyle,
+    pw.TextStyle smallStyle,
+  ) {
+    final List<String> summaries = <String>[];
+    for (final Finding f in findings) {
+      if (f.category == 'Reference summary' && f.value.isNotEmpty) {
+        summaries.add(f.value);
+      }
+    }
+    if (summaries.isEmpty) return <pw.Widget>[];
+    return <pw.Widget>[
+      pw.Text('SUMMARY', style: labelStyle),
+      pw.Divider(color: PdfColors.grey300),
+      pw.SizedBox(height: 8),
+      pw.Text(summaries.join('\n\n'), style: valueStyle),
+    ];
+  }
+
+  List<pw.Widget> _buildCustomFieldsPdf(
+    Investigation investigation,
+    pw.TextStyle labelStyle,
+    pw.TextStyle valueStyle,
+  ) {
+    final Map<String, String> overrides = investigation.customProfile ?? <String, String>{};
+    final List<String> standardKeys = <String>[
+      'Full Name', 'Username / Handle', 'Email Address', 'Phone Number',
+      'Physical Address', 'Date of Birth', 'Nationality', 'Ethnicity',
+      'Spouse', 'Children', 'Occupation / Job Title', 'Company / Employer',
+      'Education', 'Website / Blog', 'Social Media Profiles', 'Domain(s)',
+      'IP Address', 'Vehicle Info', 'Relationships / Associates',
+      'Public Records', 'Financial Info', 'Notes', 'Summary', '_photo', '_photo_url',
+    ];
+    final Map<String, String> custom = <String, String>{};
+    for (final MapEntry<String, String> entry in overrides.entries) {
+      if (!standardKeys.contains(entry.key) && entry.value.trim().isNotEmpty) {
+        custom[entry.key] = entry.value.trim();
+      }
+    }
+    if (custom.isEmpty) return <pw.Widget>[];
+    return <pw.Widget>[
+      pw.Text('CUSTOM FIELDS', style: labelStyle),
+      pw.Divider(color: PdfColors.grey300),
+      pw.SizedBox(height: 8),
+      ...custom.entries.map((MapEntry<String, String> e) => pw.Padding(
+            padding: const pw.EdgeInsets.only(bottom: 6),
+            child: pw.Row(
+              crossAxisAlignment: pw.CrossAxisAlignment.start,
+              children: <pw.Widget>[
+                pw.SizedBox(width: 120, child: pw.Text(e.key, style: labelStyle)),
+                pw.Expanded(child: pw.Text(e.value, style: valueStyle)),
+              ],
+            ),
+          )),
+    ];
+  }
+
+  Future<void> _showExportOptions(
+    BuildContext context,
+    Investigation investigation,
+    List<Finding> findings,
+  ) async {
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (BuildContext ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            ListTile(
+              leading: const Icon(Icons.picture_as_pdf),
+              title: const Text('Export as PDF'),
+              subtitle: const Text('Save to device or share'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _exportReport(investigation, findings);
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final InvestigationProvider provider = context.watch<InvestigationProvider>();
@@ -488,6 +836,7 @@ class _InvestigationDetailScreenState
                   (String value) => provider.updateInvestigation(
                     investigation.copyWith(title: value),
                   ),
+                  requireNonEmpty: true,
                 ),
                 child: Text(investigation.title,
                     overflow: TextOverflow.ellipsis),
@@ -545,7 +894,7 @@ class _InvestigationDetailScreenState
       BuildContext context, String label, String value, VoidCallback onEdit) {
     return ListTile(
       title: Text(label),
-      subtitle: SelectableText(value.isEmpty ? '(empty)' : value),
+      subtitle: SelectableText(value.isEmpty ? '—' : value),
       trailing: IconButton(
         icon: const Icon(Icons.edit_outlined, size: 18),
         onPressed: onEdit,
@@ -644,6 +993,7 @@ class _InvestigationDetailScreenState
         if (findings.isNotEmpty) const SizedBox(height: 12),
         if (findings.isNotEmpty)
           ProfileSummary(
+            key: ValueKey(investigation.id),
             investigation: investigation,
             findings: findings,
             onEditField: (String label, String currentValue) =>
@@ -658,72 +1008,17 @@ class _InvestigationDetailScreenState
               _detailRow(context, 'Target', investigation.targetName, () =>
                   _editField('Target', investigation.targetName,
                       (String value) => provider.updateInvestigation(
-                          investigation.copyWith(targetName: value)))),
-              if (investigation.username.isNotEmpty)
-                _detailRow(
-                    context, 'Username', investigation.username, () =>
-                        _editField('Username', investigation.username,
-                            (String value) => provider.updateInvestigation(
-                                investigation.copyWith(username: value)))),
-              if (investigation.email.isNotEmpty)
-                _detailRow(context, 'Email', investigation.email, () =>
-                    _editField('Email', investigation.email,
-                        (String value) => provider.updateInvestigation(
-                            investigation.copyWith(email: value)))),
-              if (investigation.company.isNotEmpty)
-                _detailRow(
-                    context, 'Company', investigation.company, () =>
-                        _editField('Company', investigation.company,
-                            (String value) => provider.updateInvestigation(
-                                investigation.copyWith(company: value)))),
-              if (investigation.occupation.isNotEmpty)
-                _detailRow(
-                    context, 'Position', investigation.occupation, () =>
-                        _editField('Position', investigation.occupation,
-                            (String value) => provider.updateInvestigation(
-                                investigation.copyWith(occupation: value)))),
-              if (investigation.industry.isNotEmpty)
-                _detailRow(
-                    context, 'Industry', investigation.industry, () =>
-                        _editField('Industry', investigation.industry,
-                            (String value) => provider.updateInvestigation(
-                                investigation.copyWith(industry: value)))),
-              if (investigation.domain.isNotEmpty)
-                _detailRow(context, 'Domain', investigation.domain, () =>
-                    _editField('Domain', investigation.domain,
-                        (String value) => provider.updateInvestigation(
-                            investigation.copyWith(domain: value)))),
-              if (investigation.website.isNotEmpty)
-                _detailRow(
-                    context, 'Website', investigation.website, () =>
-                        _editField('Website', investigation.website,
-                            (String value) => provider.updateInvestigation(
-                                investigation.copyWith(website: value)))),
-              if (investigation.city.isNotEmpty ||
-                  investigation.country.isNotEmpty)
-                ListTile(
-                  title: const Text('Location'),
-                  subtitle: SelectableText(<String>[
-                    investigation.city,
-                    investigation.country
-                  ]
-                      .where((String value) => value.isNotEmpty)
-                      .join(', ')),
-                  trailing: IconButton(
-                    icon: const Icon(Icons.edit_outlined, size: 18),
-                    onPressed: () => _editField(
-                      'City',
-                      investigation.city,
-                      (String city) => _editField(
-                        'Country',
-                        investigation.country,
-                        (String country) => provider.updateInvestigation(
-                          investigation.copyWith(city: city, country: country),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
+                          investigation.copyWith(targetName: value)),
+                      requireNonEmpty: true)),
+              _detailRow(
+                  context, 'Username', investigation.username, () =>
+                      _editField('Username', investigation.username,
+                          (String value) => provider.updateInvestigation(
+                              investigation.copyWith(username: value)))),
+              _detailRow(context, 'Email', investigation.email, () =>
+                  _editField('Email', investigation.email,
+                      (String value) => provider.updateInvestigation(
+                          investigation.copyWith(email: value)))),
             ],
           ),
         ),
@@ -732,7 +1027,7 @@ class _InvestigationDetailScreenState
           children: <Widget>[
             Expanded(
               child: DropdownButtonFormField<InvestigationStatus>(
-                value: investigation.status,
+                initialValue: investigation.status,
                 decoration: const InputDecoration(labelText: 'Status'),
                 items: InvestigationStatus.values
                     .map((InvestigationStatus status) => DropdownMenuItem(
@@ -788,6 +1083,16 @@ class _InvestigationDetailScreenState
                 'Record a value, source link, confidence, and note.'),
             trailing: const Icon(Icons.chevron_right),
             onTap: () => _addManualFinding(investigation),
+          ),
+        ),
+        const SizedBox(height: 10),
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.picture_as_pdf),
+            title: const Text('Export / View Reports'),
+            subtitle: const Text('Generate PDF or access saved reports.'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => _showExportOptions(context, investigation, findings),
           ),
         ),
         const SizedBox(height: 10),
