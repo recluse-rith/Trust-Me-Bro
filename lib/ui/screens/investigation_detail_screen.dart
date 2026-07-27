@@ -69,23 +69,30 @@ class _InvestigationDetailScreenState
       Future<void> Function(String) onSave, {bool requireNonEmpty = false}) async {
     final TextEditingController controller =
         TextEditingController(text: currentValue);
+    final FocusNode focusNode = FocusNode();
     final String? result = await showDialog<String>(
       context: context,
+      barrierDismissible: true,
       builder: (BuildContext context) => AlertDialog(
         title: Text('Edit $label'),
         content: TextField(
           controller: controller,
+          focusNode: focusNode,
           minLines: 1,
           maxLines: 4,
           decoration: InputDecoration(labelText: label),
         ),
         actions: <Widget>[
           TextButton(
-            onPressed: () => Navigator.pop(context),
+            onPressed: () {
+              focusNode.unfocus();
+              Navigator.pop(context);
+            },
             child: const Text('Cancel'),
           ),
           FilledButton(
             onPressed: () {
+              focusNode.unfocus();
               final String value = controller.text.trim();
               if (requireNonEmpty && value.isEmpty) return;
               Navigator.pop(context, value);
@@ -95,6 +102,7 @@ class _InvestigationDetailScreenState
         ],
       ),
     );
+    focusNode.dispose();
     controller.dispose();
     if (result != null && mounted) {
       await onSave(result);
@@ -118,8 +126,10 @@ class _InvestigationDetailScreenState
     ConfidenceLevel confidence = ConfidenceLevel.confirmed;
     final TextEditingController note =
         TextEditingController(text: finding.note);
+    final FocusNode noteFocus = FocusNode();
     final bool? confirmed = await showDialog<bool>(
       context: context,
+      barrierDismissible: true,
       builder: (BuildContext dialogContext) => StatefulBuilder(
         builder: (BuildContext context, StateSetter setDialogState) =>
             AlertDialog(
@@ -152,6 +162,7 @@ class _InvestigationDetailScreenState
                 const SizedBox(height: 12),
                 TextField(
                   controller: note,
+                  focusNode: noteFocus,
                   minLines: 2,
                   maxLines: 4,
                   decoration: const InputDecoration(
@@ -168,17 +179,24 @@ class _InvestigationDetailScreenState
           ),
           actions: <Widget>[
             TextButton(
-              onPressed: () => Navigator.pop(dialogContext, false),
+              onPressed: () {
+                noteFocus.unfocus();
+                Navigator.pop(dialogContext, false);
+              },
               child: const Text('Cancel'),
             ),
             FilledButton(
-              onPressed: () => Navigator.pop(dialogContext, true),
+              onPressed: () {
+                noteFocus.unfocus();
+                Navigator.pop(dialogContext, true);
+              },
               child: const Text('Accept'),
             ),
           ],
         ),
       ),
     );
+    noteFocus.dispose();
     final String noteText = note.text.trim();
     note.dispose();
     if (confirmed != true || !mounted) return;
@@ -327,28 +345,38 @@ class _InvestigationDetailScreenState
   ) async {
     final TextEditingController controller =
         TextEditingController(text: currentValue);
+    final FocusNode focusNode = FocusNode();
     final String? result = await showDialog<String>(
       context: context,
+      barrierDismissible: true,
       builder: (BuildContext context) => AlertDialog(
         title: Text('Edit $label'),
         content: TextField(
           controller: controller,
+          focusNode: focusNode,
           minLines: 1,
           maxLines: 4,
           decoration: InputDecoration(labelText: label),
         ),
         actions: <Widget>[
           TextButton(
-            onPressed: () => Navigator.pop(context),
+            onPressed: () {
+              focusNode.unfocus();
+              Navigator.pop(context);
+            },
             child: const Text('Cancel'),
           ),
           FilledButton(
-            onPressed: () => Navigator.pop(context, controller.text.trim()),
+            onPressed: () {
+              focusNode.unfocus();
+              Navigator.pop(context, controller.text.trim());
+            },
             child: const Text('Save'),
           ),
         ],
       ),
     );
+    focusNode.dispose();
     controller.dispose();
     if (result != null && mounted) {
       final Map<String, String> overrides =
@@ -370,8 +398,11 @@ class _InvestigationDetailScreenState
   ) async {
     final TextEditingController nameCtrl = TextEditingController();
     final TextEditingController valueCtrl = TextEditingController();
+    final FocusNode nameFocus = FocusNode();
+    final FocusNode valueFocus = FocusNode();
     final String? result = await showDialog<String>(
       context: context,
+      barrierDismissible: true,
       builder: (BuildContext context) => AlertDialog(
         title: const Text('Add custom field'),
         content: Column(
@@ -379,11 +410,13 @@ class _InvestigationDetailScreenState
           children: <Widget>[
             TextField(
               controller: nameCtrl,
+              focusNode: nameFocus,
               decoration: const InputDecoration(labelText: 'Field name'),
             ),
             const SizedBox(height: 12),
             TextField(
               controller: valueCtrl,
+              focusNode: valueFocus,
               minLines: 1,
               maxLines: 4,
               decoration: const InputDecoration(labelText: 'Value'),
@@ -392,16 +425,26 @@ class _InvestigationDetailScreenState
         ),
         actions: <Widget>[
           TextButton(
-            onPressed: () => Navigator.pop(context),
+            onPressed: () {
+              nameFocus.unfocus();
+              valueFocus.unfocus();
+              Navigator.pop(context);
+            },
             child: const Text('Cancel'),
           ),
           FilledButton(
-            onPressed: () => Navigator.pop(context, 'save'),
+            onPressed: () {
+              nameFocus.unfocus();
+              valueFocus.unfocus();
+              Navigator.pop(context, 'save');
+            },
             child: const Text('Add'),
           ),
         ],
       ),
     );
+    nameFocus.dispose();
+    valueFocus.dispose();
     final String name = nameCtrl.text.trim();
     final String value = valueCtrl.text.trim();
     nameCtrl.dispose();
