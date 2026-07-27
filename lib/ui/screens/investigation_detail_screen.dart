@@ -288,22 +288,11 @@ class _InvestigationDetailScreenState
         ),
       ),
     );
-    final Finding? finding = save == true ? Finding(
-            id: IdUtils.create('manual'),
-            investigationId: investigation.id,
-            category: categoryCtrl.text.trim().isEmpty
-                ? 'Manual'
-                : categoryCtrl.text.trim(),
-            label: labelCtrl.text.trim(),
-            value: valueCtrl.text.trim(),
-            sourceName: 'Manual entry',
-            sourceUrl: sourceUrlCtrl.text.trim(),
-            confidence: confidence,
-            reviewStatus: FindingReviewStatus.pending,
-            note: noteCtrl.text.trim(),
-            collectedAt: DateTime.now(),
-          )
-        : null;
+    final String categoryText = categoryCtrl.text.trim();
+    final String labelText = labelCtrl.text.trim();
+    final String valueText = valueCtrl.text.trim();
+    final String sourceUrlText = sourceUrlCtrl.text.trim();
+    final String noteText = noteCtrl.text.trim();
     for (final TextEditingController controller in <TextEditingController>[
       categoryCtrl,
       labelCtrl,
@@ -313,9 +302,21 @@ class _InvestigationDetailScreenState
     ]) {
       controller.dispose();
     }
-    if (finding != null && mounted) {
-      await context.read<InvestigationProvider>().addFinding(finding);
-    }
+    if (save != true || !mounted) return;
+    final Finding finding = Finding(
+      id: IdUtils.create('manual'),
+      investigationId: investigation.id,
+      category: categoryText.isEmpty ? 'Manual' : categoryText,
+      label: labelText,
+      value: valueText,
+      sourceName: 'Manual entry',
+      sourceUrl: sourceUrlText,
+      confidence: confidence,
+      reviewStatus: FindingReviewStatus.pending,
+      note: noteText,
+      collectedAt: DateTime.now(),
+    );
+    await context.read<InvestigationProvider>().addFinding(finding);
   }
 
   Future<void> _editProfileField(
