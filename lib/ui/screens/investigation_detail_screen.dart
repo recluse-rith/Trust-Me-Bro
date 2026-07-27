@@ -209,129 +209,24 @@ class _InvestigationDetailScreenState
   }
 
   Future<void> _addManualFinding(Investigation investigation) async {
-    final formKey = GlobalKey<FormState>();
-    final TextEditingController categoryCtrl =
-        TextEditingController(text: 'Manual');
-    final TextEditingController labelCtrl = TextEditingController();
-    final TextEditingController valueCtrl = TextEditingController();
-    final TextEditingController sourceUrlCtrl = TextEditingController();
-    final TextEditingController noteCtrl = TextEditingController();
-    ConfidenceLevel confidence = ConfidenceLevel.unconfirmed;
-    final bool? save = await showModalBottomSheet<bool>(
+    final _ManualFindingResult? result = await showModalBottomSheet<_ManualFindingResult>(
       context: context,
       showDragHandle: true,
       isScrollControlled: true,
-      builder: (BuildContext sheetContext) => StatefulBuilder(
-        builder: (BuildContext context, StateSetter setSheetState) =>
-            SingleChildScrollView(
-          padding: EdgeInsets.fromLTRB(
-            20,
-            8,
-            20,
-            MediaQuery.viewInsetsOf(sheetContext).bottom + 24,
-          ),
-          child: Form(
-            key: formKey,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                Text('Add manual finding',
-                    style: Theme.of(context).textTheme.titleLarge),
-                const SizedBox(height: 14),
-                TextFormField(
-                  controller: categoryCtrl,
-                  decoration: const InputDecoration(labelText: 'Category'),
-                ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: labelCtrl,
-                  validator: (String? value) => value == null ||
-                          value.trim().isEmpty
-                      ? 'Label is required'
-                      : null,
-                  decoration: const InputDecoration(labelText: 'Label'),
-                ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: valueCtrl,
-                  minLines: 2,
-                  maxLines: 5,
-                  validator: (String? value) => value == null ||
-                          value.trim().isEmpty
-                      ? 'Value is required'
-                      : null,
-                  decoration: const InputDecoration(labelText: 'Value'),
-                ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: sourceUrlCtrl,
-                  keyboardType: TextInputType.url,
-                  decoration: const InputDecoration(labelText: 'Source URL'),
-                ),
-                const SizedBox(height: 12),
-                DropdownButtonFormField<ConfidenceLevel>(
-                  initialValue: confidence,
-                  decoration: const InputDecoration(labelText: 'Confidence'),
-                  items: ConfidenceLevel.values
-                      .map((ConfidenceLevel item) => DropdownMenuItem(
-                            value: item,
-                            child: Text(item.label),
-                          ))
-                      .toList(),
-                  onChanged: (ConfidenceLevel? selected) {
-                    if (selected != null) {
-                      setSheetState(() => confidence = selected);
-                    }
-                  },
-                ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: noteCtrl,
-                  minLines: 2,
-                  maxLines: 4,
-                  decoration: const InputDecoration(labelText: 'Note'),
-                ),
-                const SizedBox(height: 16),
-                FilledButton(
-                  onPressed: () {
-                    if (formKey.currentState?.validate() ?? false) {
-                      Navigator.pop(sheetContext, true);
-                    }
-                  },
-                  child: const Text('Add finding'),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
+      builder: (BuildContext sheetContext) => _ManualFindingForm(),
     );
-    final String categoryText = categoryCtrl.text.trim();
-    final String labelText = labelCtrl.text.trim();
-    final String valueText = valueCtrl.text.trim();
-    final String sourceUrlText = sourceUrlCtrl.text.trim();
-    final String noteText = noteCtrl.text.trim();
-    for (final TextEditingController controller in <TextEditingController>[
-      categoryCtrl,
-      labelCtrl,
-      valueCtrl,
-      sourceUrlCtrl,
-      noteCtrl,
-    ]) {
-      controller.dispose();
-    }
-    if (save != true || !mounted) return;
+    if (result == null || !mounted) return;
     final Finding finding = Finding(
       id: IdUtils.create('manual'),
       investigationId: investigation.id,
-      category: categoryText.isEmpty ? 'Manual' : categoryText,
-      label: labelText,
-      value: valueText,
+      category: result.category.isEmpty ? 'Manual' : result.category,
+      label: result.label,
+      value: result.value,
       sourceName: 'Manual entry',
-      sourceUrl: sourceUrlText,
-      confidence: confidence,
+      sourceUrl: result.sourceUrl,
+      confidence: result.confidence,
       reviewStatus: FindingReviewStatus.pending,
-      note: noteText,
+      note: result.note,
       collectedAt: DateTime.now(),
     );
     await context.read<InvestigationProvider>().addFinding(finding);
@@ -1334,6 +1229,151 @@ class _SourceTab extends StatelessWidget {
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ManualFindingResult {
+  const _ManualFindingResult({
+    required this.category,
+    required this.label,
+    required this.value,
+    required this.sourceUrl,
+    required this.confidence,
+    required this.note,
+  });
+
+  final String category;
+  final String label;
+  final String value;
+  final String sourceUrl;
+  final ConfidenceLevel confidence;
+  final String note;
+}
+
+class _ManualFindingForm extends StatefulWidget {
+  const _ManualFindingForm();
+
+  @override
+  State<_ManualFindingForm> createState() => _ManualFindingFormState();
+}
+
+class _ManualFindingFormState extends State<_ManualFindingForm> {
+  final TextEditingController _categoryCtrl = TextEditingController(text: 'Manual');
+  final TextEditingController _labelCtrl = TextEditingController();
+  final TextEditingController _valueCtrl = TextEditingController();
+  final TextEditingController _sourceUrlCtrl = TextEditingController();
+  final TextEditingController _noteCtrl = TextEditingController();
+  final FocusNode _labelFocus = FocusNode();
+  final FocusNode _valueFocus = FocusNode();
+  final FocusNode _noteFocus = FocusNode();
+  ConfidenceLevel _confidence = ConfidenceLevel.unconfirmed;
+
+  @override
+  void dispose() {
+    _categoryCtrl.dispose();
+    _labelCtrl.dispose();
+    _valueCtrl.dispose();
+    _sourceUrlCtrl.dispose();
+    _noteCtrl.dispose();
+    _labelFocus.dispose();
+    _valueFocus.dispose();
+    _noteFocus.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SingleChildScrollView(
+      padding: EdgeInsets.fromLTRB(
+        20,
+        8,
+        20,
+        MediaQuery.viewInsetsOf(context).bottom + 24,
+      ),
+      child: Form(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Text('Add manual finding',
+                style: Theme.of(context).textTheme.titleLarge),
+            const SizedBox(height: 14),
+            TextFormField(
+              controller: _categoryCtrl,
+              decoration: const InputDecoration(labelText: 'Category'),
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _labelCtrl,
+              focusNode: _labelFocus,
+              validator: (String? value) =>
+                  value == null || value.trim().isEmpty ? 'Label is required' : null,
+              decoration: const InputDecoration(labelText: 'Label'),
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _valueCtrl,
+              focusNode: _valueFocus,
+              minLines: 2,
+              maxLines: 5,
+              validator: (String? value) =>
+                  value == null || value.trim().isEmpty ? 'Value is required' : null,
+              decoration: const InputDecoration(labelText: 'Value'),
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _sourceUrlCtrl,
+              keyboardType: TextInputType.url,
+              decoration: const InputDecoration(labelText: 'Source URL'),
+            ),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<ConfidenceLevel>(
+              initialValue: _confidence,
+              decoration: const InputDecoration(labelText: 'Confidence'),
+              items: ConfidenceLevel.values
+                  .map((ConfidenceLevel item) => DropdownMenuItem(
+                        value: item,
+                        child: Text(item.label),
+                      ))
+                  .toList(),
+              onChanged: (ConfidenceLevel? selected) {
+                if (selected != null) setState(() => _confidence = selected);
+              },
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _noteCtrl,
+              focusNode: _noteFocus,
+              minLines: 2,
+              maxLines: 4,
+              decoration: const InputDecoration(labelText: 'Note'),
+            ),
+            const SizedBox(height: 16),
+            FilledButton(
+              onPressed: () {
+                if (_labelCtrl.text.trim().isEmpty || _valueCtrl.text.trim().isEmpty) {
+                  return;
+                }
+                _labelFocus.unfocus();
+                _valueFocus.unfocus();
+                _noteFocus.unfocus();
+                Navigator.pop(
+                  context,
+                  _ManualFindingResult(
+                    category: _categoryCtrl.text.trim(),
+                    label: _labelCtrl.text.trim(),
+                    value: _valueCtrl.text.trim(),
+                    sourceUrl: _sourceUrlCtrl.text.trim(),
+                    confidence: _confidence,
+                    note: _noteCtrl.text.trim(),
+                  ),
+                );
+              },
+              child: const Text('Add finding'),
+            ),
+          ],
         ),
       ),
     );
