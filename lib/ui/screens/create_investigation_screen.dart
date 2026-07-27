@@ -132,7 +132,7 @@ class _CreateInvestigationScreenState
     if (!(_formKey.currentState?.validate() ?? false)) return;
     setState(() => _saving = true);
     final DateTime now = DateTime.now();
-    final String ownerId = context.read<AuthProvider>().user?.uid ?? 'demo-user';
+    final String ownerId = context.read<AuthProvider>().user?.uid ?? '';
     final Investigation investigation = Investigation(
       id: IdUtils.create('investigation'),
       ownerId: ownerId,
